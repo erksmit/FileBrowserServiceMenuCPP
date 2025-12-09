@@ -1,0 +1,30 @@
+{
+  "name" : "myfirstcppproject",
+  "version-string" : "1.0.0",
+  "builtin-baseline" : "edffab1bcd2cb5b8c17d6ba34d5651ea0bf82979",
+  "dependencies" : [ {
+    "name" : "cpr",
+    "version>=" : "1.13.0"
+  }, {
+    "name" : "curl",
+    "version>=" : "8.17.0"
+  }, {
+    "name" : "nlohmann-json",
+    "version>=" : "3.12.0#1"
+  }, {
+    "name" : "openssl",
+    "version>=" : "3.6.0#3"
+  }, {
+    "name" : "vcpkg-cmake-config",
+    "version>=" : "2024-05-23"
+  }, {
+    "name" : "vcpkg-cmake-get-vars",
+    "version>=" : "2025-05-29"
+  }, {
+    "name" : "vcpkg-cmake",
+    "version>=" : "2024-04-23"
+  }, {
+    "name" : "zlib",
+    "version>=" : "1.3.1"
+  } ]
+}
