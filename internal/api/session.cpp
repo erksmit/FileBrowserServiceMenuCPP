@@ -7,45 +7,49 @@
 #include <iostream>
 #include <cpr/cpr.h>
 #include <string>
-using namespace cpr;
+#include <nlohmann/json.hpp>
 
+using namespace cpr;
+using std::string;
+using nlohmann::json;
 
 constexpr int buffer = 1024 * 1024 * 10;
 
-struct Session {
-    std::string instanceUrl;
-    std::string token;
+struct context {
+    string instanceUrl;
+    string token;
 };
 
-Session SESSION;
+context SESSION;
 
-cpr::Response post(const std::string &url, const std::string &contentType, const int size) {
+Response post(const string &url, const string &contentType, const int size, const string &body) {
     std::cout << "POST " << url << " content: " << contentType << std::endl;
-    auto cpr_url = cpr::Url{url};
-    auto auth = cpr::Header{{"X-auth", SESSION.token}};
-    auto content_type = cpr::Header{{"Content-Type", contentType}};
-    auto upload_length = cpr::Header{{"Upload-Length", std::to_string(size)}};
+    Url cpr_url {url};
+    Header auth {{"X-auth", SESSION.token}};
+    Header content_type {{"Content-Type", contentType}};
+    Header upload_length {{"Upload-Length", std::to_string(size)}};
+	Body content{body};
 
-    auto res = cpr::Post(cpr_url, auth, content_type, upload_length);
+    auto res = Post(cpr_url, auth, content_type, upload_length, content);
     return res;
 }
 
-cpr::Response head(const std::string &url) {
-	auto cpr_url = cpr::Url{url};
-	auto auth = cpr::Header{{"X-auth", SESSION.token}};
-	auto res = cpr::Head(cpr_url, auth);
+Response head(const string &url) {
+	auto cpr_url = Url{url};
+	auto auth = Header{{"X-auth", SESSION.token}};
+	auto res = Head(cpr_url, auth);
 	return res;
 }
 
-cpr::Response chunked_patch(const std::string &url, const std::string &offset, std::vector<char> body) {
-	cpr::Url cpr_url {url};
-	cpr::Header auth {{"X-auth", SESSION.token}};
-	cpr::Header content_type {{"Content-Type", "application/offset+octet-stream"}};
-	cpr::Header tus_resumable {{"Tus-Resumable", "1.0.0"}};
-	cpr::Header upload_offset {{"Upload-Offset", offset}};
-	cpr::Body content{body.data()};
+Response chunked_patch(const string &url, const string &offset, std::vector<char> body) {
+	Url cpr_url {url};
+	Header auth {{"X-auth", SESSION.token}};
+	Header content_type {{"Content-Type", "application/offset+octet-stream"}};
+	Header tus_resumable {{"Tus-Resumable", "1.0.0"}};
+	Header upload_offset {{"Upload-Offset", offset}};
+	Body content{body.data()};
 
-	auto res = cpr::Patch(
+	auto res = Patch(
 		cpr_url,
 		auth,
 		content_type,
@@ -56,43 +60,34 @@ cpr::Response chunked_patch(const std::string &url, const std::string &offset, s
 	return res;
 }
 
-
-
-
-func (session *Session) Share(fileUrl string, expireInDays int) (string, error) {
-
-	postBody, _ := json.Marshal(map[string]string{
-		"expires":  strconv.FormatInt(int64(expireInDays), 10),
-		"password": "",
-		"unit":     "days",
-	})
-	if expireInDays == 0 {
-		postBody, _ = json.Marshal(map[string]string{})
+string share(const string& file_url, const int expire_in_days) {
+	json body;
+	if (expire_in_days == 0) {
+		body = {};
+	} else {
+		body = {
+			{"expires", expire_in_days},
+			{"password", ""},
+			{"unit", "days"}
+		};
 	}
 
-	res, err := session.post(fileUrl, "text/plain", 0, bytes.NewBuffer(postBody))
-	if err != nil {
-		log.Fatalln("Error during share post:", err)
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		log.Fatalln(err)
+	const auto res = post(file_url, "text/plain", 0, body.dump());
+	if (res.error.code != ErrorCode::OK) {
+		//TODO: translate to c++: log.Fatalln("Error during share post:", err)
 	}
 
-	var mapping map[string]interface{}
-	err = json.Unmarshal(body, &mapping)
-	if err != nil {
-		log.Fatalln(err)
-	}
+	const auto response_body = json::parse(res.text, nullptr, false);
+	const string hash = response_body["hash"];
+	const string path = response_body["path"];
+	const auto download_url = SESSION.instanceUrl + "/api/public/dl/" + hash + static_cast<string>(util::urlEncode(path));
 
-	downloadUrl := session.instanceUrl + "/api/public/dl/" + mapping["hash"].(string) + url.QueryEscape(mapping["path"].(string))
+	std::cout << "Download link: " << download_url << std::endl;
 
-	fmt.Println("Download link:", downloadUrl)
-	return downloadUrl, nil
+	return download_url;
 }
 
+/*
 func (session *Session) Upload(filePath string, expireInDays int) (string, error) {
 	fileName := filepath.Base(filePath)
 
