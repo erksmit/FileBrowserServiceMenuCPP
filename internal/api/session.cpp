@@ -8,59 +8,56 @@
 #include <cpr/cpr.h>
 #include <string>
 #include <nlohmann/json.hpp>
+#include <openssl/evp.h>
 
 using namespace cpr;
 using std::string;
 using nlohmann::json;
 
-constexpr int buffer = 1024 * 1024 * 10;
+constexpr int BUFFER_SIZE = 1024 * 1024 * 10;
 
 struct context {
-    string instanceUrl;
-    string token;
+	string instanceUrl;
+	string token;
 };
 
-context SESSION;
-
-Response post(const string &url, const string &contentType, const int size, const string &body) {
+Response post(const context& session, const string &url, const string &contentType, const ulong size, const std::optional<std::string>& body = std::nullopt) {
     std::cout << "POST " << url << " content: " << contentType << std::endl;
-    Url cpr_url {url};
-    Header auth {{"X-auth", SESSION.token}};
-    Header content_type {{"Content-Type", contentType}};
-    Header upload_length {{"Upload-Length", std::to_string(size)}};
-	Body content{body};
+	Body content;
+	if (body) {
+		content = *body;
+	}
 
-    auto res = Post(cpr_url, auth, content_type, upload_length, content);
+	auto res = Post(
+	Url {url},
+	Header {{"X-auth", session.token}},
+	Header {{"Content-Type", contentType}},
+	Header {{"Upload-Length", std::to_string(size)}},
+	content);
     return res;
 }
 
-Response head(const string &url) {
-	auto cpr_url = Url{url};
-	auto auth = Header{{"X-auth", SESSION.token}};
-	auto res = Head(cpr_url, auth);
-	return res;
-}
-
-Response chunked_patch(const string &url, const string &offset, std::vector<char> body) {
-	Url cpr_url {url};
-	Header auth {{"X-auth", SESSION.token}};
-	Header content_type {{"Content-Type", "application/offset+octet-stream"}};
-	Header tus_resumable {{"Tus-Resumable", "1.0.0"}};
-	Header upload_offset {{"Upload-Offset", offset}};
-	Body content{body.data()};
-
-	auto res = Patch(
-		cpr_url,
-		auth,
-		content_type,
-		tus_resumable,
-		upload_offset,
-		content
+Response head(const context& session, const string &url) {
+	auto res = Head(
+		Url{url},
+		Header{{"X-auth", session.token}}
 	);
 	return res;
 }
 
-string share(const string& file_url, const int expire_in_days) {
+Response chunked_patch(const context& session, const string &url, const string &offset, const char* body) {
+	auto res = Patch(
+		Url {url},
+		Header {{"X-auth", session.token}},
+		Header {{"Content-Type", "application/offset+octet-stream"}},
+		Header {{"Tus-Resumable", "1.0.0"}},
+		Header {{"Upload-Offset", offset}},
+		Body {body}
+	);
+	return res;
+}
+
+string share(const context& session, const string& file_url, const int expire_in_days) {
 	json body;
 	if (expire_in_days == 0) {
 		body = {};
@@ -72,7 +69,7 @@ string share(const string& file_url, const int expire_in_days) {
 		};
 	}
 
-	const auto res = post(file_url, "text/plain", 0, body.dump());
+	const auto res = post(session, file_url, "text/plain", 0, body.dump());
 	if (res.error.code != ErrorCode::OK) {
 		//TODO: translate to c++: log.Fatalln("Error during share post:", err)
 	}
@@ -80,108 +77,87 @@ string share(const string& file_url, const int expire_in_days) {
 	const auto response_body = json::parse(res.text, nullptr, false);
 	const string hash = response_body["hash"];
 	const string path = response_body["path"];
-	const auto download_url = SESSION.instanceUrl + "/api/public/dl/" + hash + static_cast<string>(util::urlEncode(path));
+	const auto download_url = session.instanceUrl + "/api/public/dl/" + hash + static_cast<string>(util::urlEncode(path));
 
 	std::cout << "Download link: " << download_url << std::endl;
 
 	return download_url;
 }
 
-/*
-func (session *Session) Upload(filePath string, expireInDays int) (string, error) {
-	fileName := filepath.Base(filePath)
+string getFileSha256(const string& path)
+{
+	std::ifstream file_stream(path, std::ios::in | std::ios::binary);
+	EVP_MD_CTX* ctx = EVP_MD_CTX_new(); // Create a new digest context
+	EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr);
 
-	// Open file
-	file, err := os.Open(filePath)
-	if err != nil {
-		return "", errors.New("Error opening file: " + err.Error())
-	}
-	defer file.Close()
+	constexpr std::size_t buffer_size { 1 << 12 }; // 4 KB
+	char file_buffer[buffer_size];
 
-	// Get file stats
-	fileInfo, err := file.Stat()
-	if err != nil {
-		return "", errors.New("Error getting file stats: " + err.Error())
-	}
-	totalBytes := fileInfo.Size()
-
-	// Calculate sha256 hash
-	hasher := sha256.New()
-	if _, err := io.Copy(hasher, file); err != nil {
-		return "", errors.New("Error computing sha256: " + err.Error())
-	}
-	hash := hex.EncodeToString(hasher.Sum(nil))
-	file.Seek(0, 0)
-
-	remotePath := hash + "/" + fileName
-
-	res, err := session.post(session.instanceUrl+"/api/tus/"+remotePath+"?override=false", "application/json", int(totalBytes), nil)
-	if err != nil {
-		return "", errors.New("Error during upload post: " + err.Error())
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 201 {
-		// print body
-		body, _ := io.ReadAll(res.Body)
-		log.Println("Upload post response body:", string(body))
-		// return error with status code
-		return "", errors.New("During upload post: status code " + res.Status + " != 201")
+	while (file_stream.good()) {
+		file_stream.read(file_buffer, buffer_size);
+		EVP_DigestUpdate(ctx, file_buffer, file_stream.gcount());
 	}
 
-	res, err = session.head(session.instanceUrl + "/api/tus/" + remotePath)
-	if err != nil {
-		return "", errors.New("Error during upload head: " + err.Error())
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return "", errors.New("During upload head: status code " + res.Status + " != 200")
-	}
+	unsigned char hash[EVP_MAX_MD_SIZE];
+	unsigned int hashLen;
+	EVP_DigestFinal_ex(ctx, hash, &hashLen);
+	EVP_MD_CTX_free(ctx);
+	file_stream.close();
 
-	offset := "0"
-	for {
-		buffer := make([]byte, BUFFER)
-		n, err := file.Read(buffer)
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return "", errors.New("Error reading file: " + err.Error())
-		}
+	std::ostringstream os;
+	os << std::hex << std::setfill('0');
 
-		totalBytes -= int64(n)
-		fmt.Println("Uploading", n, "bytes ("+strconv.Itoa(int(totalBytes)), "bytes remaining)")
-
-		res, err := session.chunkedPatch(session.instanceUrl+"/api/tus/"+remotePath, offset, bytes.NewReader(buffer[:n]))
-		if err != nil {
-			return "", errors.New("Error during upload patch: " + err.Error())
-		}
-		if res.StatusCode != 204 {
-			return "", errors.New("During upload patch: status code " + res.Status + " != 204")
-		}
-		offset = res.Header.Get("upload-offset")
-		res.Body.Close()
+	for (unsigned int i = 0; i < hashLen; ++i) {
+		os << std::setw(2) << static_cast<unsigned int>(hash[i]);
 	}
 
-	return session.Share(session.instanceUrl+"/api/share/"+remotePath, expireInDays)
+	return os.str();
 }
 
-func Login(instanceUrl, username, password string) (*Session, error) {
-	postBody, _ := json.Marshal(map[string]string{
-		"username":  username,
-		"recaptcha": "",
-		"password":  password,
-	})
+string upload(const context& session, const string &file_path, const int expire_in_days) {
+	const string file_name = std::filesystem::path(file_path).filename().string();
+	const auto file_size = std::filesystem::file_size(file_path);
+	const string sha256 = getFileSha256(file_path);
+	const string remote_path = sha256 + "/" + file_name;
+	const string url = session.instanceUrl + "/api/tus/" + remote_path + "?override=false";
+	Response res = post(session, url, "application/json", file_size);
 
-	resp, err := http.Post(instanceUrl+"/api/login", "application/json", bytes.NewBuffer(postBody))
-	if err != nil {
-		log.Fatalln(err)
-	}
+	const string url2 = session.instanceUrl + "/api/tus/" + remote_path;
+	Response res2 = head(session, url2);
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Fatalln(err)
-	}
+	string offset = "0";
+	const auto buffer = new char[BUFFER_SIZE];
+	ulong remaining_bytes = file_size;
+	std::ifstream file_stream(file_path);
+	do {
+		file_stream.read(buffer, BUFFER_SIZE);
+		const long read_bytes = file_stream.gcount();
+		remaining_bytes -= read_bytes;
+		std::printf("Uploading %ld bytes, %lu bytes remaining", read_bytes, remaining_bytes);
 
-	sb := string(body)
-	return &Session{instanceUrl: instanceUrl, token: sb}, nil
-}*/
+		const auto chunk_res = chunked_patch(session, session.instanceUrl + "/api/tus/" + remote_path, offset, buffer);
+
+		offset = res.header["upload-offset"];
+
+	} while (file_stream.good());
+
+	const auto share_res = share(session, session.instanceUrl + "/api/share/" + remote_path, expire_in_days);
+	return share_res;
+}
+
+context login(const string& instance_url, string username, string password) {
+	const json body = {
+		{"username", username},
+		{"recaptcha", ""},
+		{"password", password}
+	};
+	const Response res = Post(
+		Url {instance_url + "/api/login"},
+		Header {{"Content-Type", "application/json"}},
+		Body {body.dump()}
+	);
+
+	const string token = res.text;
+	context sesh = { instance_url, token };
+	return sesh;
+}
