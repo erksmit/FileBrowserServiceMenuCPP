@@ -12,5 +12,4 @@ int main() {
     auto res = cpr::Get(cpr::Url{"https://www.youtube.com"});
     std::cout << res.text;
     return 0;
-
  }
